@@ -472,40 +472,22 @@ extern "C" {
         vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0);
     }
     
-    /// The app that has keyboard focus, from Accessibility; nil if it can't tell. Usually the frontmost app, but a
-    /// launcher panel that opens without activating its app (Raycast, Alfred, Spotlight) takes the keys while the app
-    /// behind it stays frontmost, and NSWorkspace posts no activation notification for it.
-    static NSRunningApplication* FocusedApplication() {
-        static AXUIElementRef systemWide = NULL;
-        if (systemWide == NULL) {
-            systemWide = AXUIElementCreateSystemWide();
-            AXUIElementSetMessagingTimeout(systemWide, 0.05);   // asked from the event tap: never wait on a hung app
-        }
+    /// The app that has keyboard focus, or nil if Accessibility can't tell. A launcher panel (Raycast, Alfred) takes
+    /// the keys without becoming the frontmost app, and macOS sends no app activation for it.
+    static NSString* FocusedAppBundle() {
+        static AXUIElementRef systemWide = AXUIElementCreateSystemWide();
+        AXUIElementSetMessagingTimeout(systemWide, 0.05);   // asked from the event tap: never wait on a hung app
         CFTypeRef app = NULL;
-        if (AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute, &app) != kAXErrorSuccess || app == NULL) return nil;
+        if (AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute, &app) != kAXErrorSuccess) return nil;
         pid_t pid = 0;
-        AXError err = AXUIElementGetPid((AXUIElementRef)app, &pid);
+        AXUIElementGetPid((AXUIElementRef)app, &pid);
         CFRelease(app);
-        if (err != kAXErrorSuccess || pid <= 0) return nil;
-        return [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
-    }
-
-    /// The app being typed in: the focused app, or the frontmost one when Accessibility doesn't say.
-    static NSRunningApplication* TypingApplication() {
-        return FocusedApplication() ?: [[NSWorkspace sharedWorkspace] frontmostApplication];
-    }
-
-    /// Runs the app change (language memory, exclusion, per-app auto switch) when keys now go to another app than
-    /// the one Vikey last saw. Only trusts Accessibility: when it can't tell, nothing changes.
-    static void CheckFocusedAppChanged() {
-        NSString* bundleId = FocusedApplication().bundleIdentifier;
-        if (bundleId == nil || [bundleId isEqualToString:VIKEY_BUNDLE] || [bundleId isEqualToString:_frontMostApp]) return;
-        [VikeyCore frontmostAppChanged];
+        return [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier;
     }
 
     void queryFrontMostApp() {
-        NSRunningApplication* front = TypingApplication();
-        NSString* bundleId = front.bundleIdentifier;
+        NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        NSString* bundleId = FocusedAppBundle() ?: front.bundleIdentifier;
         if (bundleId != nil && [bundleId isEqualToString:VIKEY_BUNDLE]) return; // our own windows: keep the app being typed in
         _frontMostApp = bundleId ?: (front.localizedName ?: @"UnknownApp");
     }
@@ -983,7 +965,7 @@ extern "C" {
 
     void TLAppChanged() {
         TLEndWord(@"app");
-        NSRunningApplication* front = TypingApplication();
+        NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
         NSString* b = front.bundleIdentifier ?: front.localizedName;
         if (b) _tlApp = b;
     }
@@ -1264,9 +1246,13 @@ extern "C" {
         _proxy = proxy;
         ForgetPerKeyState();
 
-        // A launcher panel (Raycast, Alfred...) opened or closed without changing the frontmost app: no
-        // notification told us, so look before this key is typed or switches the language.
-        if (type == kCGEventKeyDown || type == kCGEventFlagsChanged) CheckFocusedAppChanged();
+        // A launcher panel (Raycast, Alfred) opened or closed without an app activation: catch it before this key
+        // is typed or switches the language.
+        if (type == kCGEventKeyDown || type == kCGEventFlagsChanged) {
+            NSString* focused = FocusedAppBundle();
+            if (focused && ![focused isEqualToString:VIKEY_BUNDLE] && ![focused isEqualToString:_frontMostApp])
+                [VikeyCore frontmostAppChanged];
+        }
 
         _flag = CGEventGetFlags(event);
         _keycode = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
