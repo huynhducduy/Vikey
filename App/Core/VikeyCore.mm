@@ -74,6 +74,7 @@ int vRestoreIfWrongSpelling = 1, vFixRecommendBrowser = 1, vUseSmartSwitchKey = 
 int vAutoSwitchByTyping = 1, vPerformLayoutCompat = 0;
 
 NSNotificationName const VikeyLanguageDidChangeNotification = @"VikeyLanguageDidChange";
+NSNotificationName const VikeyFocusedAppDidChangeNotification = @"VikeyFocusedAppDidChange";
 
 static void VKLanguageChanged(BOOL rememberForContext);
 
@@ -1274,8 +1275,13 @@ extern "C" {
         // is typed or switches the language.
         if (type == kCGEventKeyDown || type == kCGEventFlagsChanged) {
             NSString* focused = FocusedAppBundle();
-            if (focused && ![focused isEqualToString:VIKEY_BUNDLE] && ![focused isEqualToString:_frontMostApp])
+            if (focused && ![focused isEqualToString:VIKEY_BUNDLE] && ![focused isEqualToString:_frontMostApp]) {
                 [VikeyCore frontmostAppChanged];
+                // The menu bar's per-app row names the app in front; after the key, so the key isn't held up.
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    [[NSNotificationCenter defaultCenter] postNotificationName:VikeyFocusedAppDidChangeNotification object:nil];
+                });
+            }
         }
 
         _flag = CGEventGetFlags(event);

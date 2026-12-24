@@ -20,6 +20,10 @@ final class AppState: ObservableObject {
         NotificationCenter.default.addObserver(forName: .VikeyLanguageDidChange, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.language = Int(VikeyCore.language()) }
         }
+        // A launcher panel took or gave back the keys: no app activation, so AppDelegate's observer doesn't see it.
+        NotificationCenter.default.addObserver(forName: .VikeyFocusedAppDidChange, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.frontAppChanged() }
+        }
     }
 
     /// Starts the keyboard core when Accessibility is granted; otherwise shows onboarding and waits.
@@ -57,4 +61,5 @@ final class AppState: ObservableObject {
 
 extension Notification.Name {
     static let VikeyLanguageDidChange = Notification.Name(rawValue: "VikeyLanguageDidChange")
+    static let VikeyFocusedAppDidChange = Notification.Name(rawValue: "VikeyFocusedAppDidChange")
 }

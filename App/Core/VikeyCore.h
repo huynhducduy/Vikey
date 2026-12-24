@@ -9,6 +9,9 @@ NS_ASSUME_NONNULL_BEGIN
 
 /// Posted on the main thread whenever the typing language changes (hotkey, auto switch, smart switch, menu).
 extern NSNotificationName const VikeyLanguageDidChangeNotification;
+/// Posted on the main thread when the event tap finds keys going to another app with no app activation
+/// (a launcher panel such as Raycast opened or closed).
+extern NSNotificationName const VikeyFocusedAppDidChangeNotification;
 
 @interface VikeyCore : NSObject
 

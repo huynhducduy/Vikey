@@ -152,12 +152,18 @@ int main() {
         vFixRecommendBrowser = 0;
         [VikeyCore frontmostAppChanged];   // Finder came to the front, in Vietnamese
 
+        __block int focusNotices = 0;   // the menu bar's per-app row is re-read on this notification
+        [[NSNotificationCenter defaultCenter] addObserverForName:@"VikeyFocusedAppDidChange" object:nil queue:nil
+                                                      usingBlock:^(NSNotification* n) { focusNotices++; }];
         bool passed = checkTyping("Finder in Vietnamese", @"á");
 
         // ⌘Space: Raycast's panel takes the keys, Finder stays frontmost, no activation notification.
         focusedPID = raycast.processIdentifier;
         typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);   // ⌥Z in Raycast: English
         passed &= checkTyping("Raycast after switching it to English", @"as");
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        printf("%s The menu bar hears about Raycast: expected 1 notification, got %d\n", focusNotices == 1 ? "PASS" : "FAIL", focusNotices);
+        passed &= focusNotices == 1;
 
         // Esc: back in Finder, again without a notification. Finder's Vietnamese comes back.
         focusedPID = finder.processIdentifier;
