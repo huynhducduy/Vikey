@@ -6,6 +6,7 @@
 
 extern "C" {
     CGEventRef VikeyEventCallback(CGEventTapProxy, CGEventType, CGEventRef, void*);
+    extern NSString* _siteHost;   // the active tab's host, set when the core's tab lookup answers
 }
 
 @interface VikeyCore : NSObject
@@ -89,9 +90,24 @@ static bool checkTyping(const char* name, NSString* expected) {
     return passed;
 }
 
-/// The browser's tab address is read off the main thread and reported back on it.
-static void waitForSiteLookup() {
-    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+/// The browser's tab address is read off the main thread and reported back on it: wait (at most 2 s) for that host.
+static bool waitForSite(const char* name, NSString* host) {
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while (![_siteHost isEqualToString:host] && [deadline timeIntervalSinceNow] > 0)
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];   // the lookup's own follow-up
+    bool passed = [_siteHost isEqualToString:host];
+    printf("%s %s: expected site '%s', got '%s'\n", passed ? "PASS" : "FAIL", name, host.UTF8String, _siteHost.UTF8String ?: "(none)");
+    return passed;
+}
+
+/// The language saved for a memory key (bundle id, or "bundle|host"): 1 Vietnamese, 0 English, -1 none.
+static bool checkSaved(const char* name, const char* key, int expected) {
+    int saved = getAppInputMethodStatus(key, -1);
+    saved = saved < 0 ? -1 : (saved & 1);
+    bool passed = saved == expected;
+    printf("%s %s: expected %d saved for %s, got %d\n", passed ? "PASS" : "FAIL", name, expected, key, saved);
+    return passed;
 }
 
 int main() {
@@ -166,21 +182,37 @@ int main() {
         // Per-site memory: Chrome comes to the front for real, on a site remembered in Vietnamese while Chrome
         // itself is English. Then Raycast opens over it and closes again.
         [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"SmartSwitchPerSite": @YES}];
+        __block NSString* tabURL = @"https://github.com/tonyminibot/Vikey";
         method_setImplementation(class_getInstanceMethod(NSAppleScript.class, @selector(executeAndReturnError:)),
                                  imp_implementationWithBlock(^id(NSAppleScript* s, NSDictionary** e) {
-            return [NSAppleEventDescriptor descriptorWithString:@"https://github.com/tonyminibot/Vikey"];
+            return [NSAppleEventDescriptor descriptorWithString:tabURL];
         }));
         frontApp = chrome;
         focusedPID = chrome.processIdentifier;
         [VikeyCore frontmostAppChanged];                   // Chrome, new: keeps Raycast's English; its tab is looked up
-        waitForSiteLookup();                               // github.com, new: keeps English
+        passed &= waitForSite("Chrome's tab is looked up", @"github.com");   // new site: keeps English
         typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);    // Vietnamese for github.com
         passed &= checkTyping("Chrome on a Vietnamese site", @"á");
+        passed &= checkSaved("Chrome itself stays English", "com.google.Chrome", 0);
         focusedPID = raycast.processIdentifier;
         passed &= checkTyping("Raycast over Chrome keeps its English", @"as");
         // Esc: the first key back in Chrome comes before the tab lookup can answer.
         focusedPID = chrome.processIdentifier;
         passed &= checkTyping("Chrome's site language on the first key back", @"á");
+        passed &= waitForSite("The lookup confirms github.com", @"github.com");
+
+        // While Raycast had the keys, Chrome's tab changed to a new site (a link opened from another app). Back in
+        // Chrome, ⌥Z comes before the lookup answers: it is for the new site, not for github.com.
+        focusedPID = raycast.processIdentifier;
+        passed &= checkTyping("Raycast again", @"as");
+        tabURL = @"https://example.com/";
+        focusedPID = chrome.processIdentifier;
+        typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);    // back in Chrome (github.com's Vietnamese), then English
+        passed &= waitForSite("The lookup finds the new tab", @"example.com");
+        passed &= checkSaved("A switch before the lookup is for the new site", "com.google.Chrome|example.com", 0);
+        passed &= checkSaved("github.com keeps Vietnamese", "com.google.Chrome|github.com", 1);
+        passed &= checkSaved("Chrome itself still English", "com.google.Chrome", 0);
+        passed &= checkTyping("The new site in English", @"as");
         return passed ? 0 : 1;
     }
 }

@@ -184,6 +184,8 @@ extern "C" {
     NSString* _siteHost = nil;                 // host of the active tab, nil if not a browser
     static NSString* _lastSiteApp = nil;       // the browser the last tab lookup was for...
     static NSString* _lastSiteHost = nil;      // ...and its host, kept while another app (a launcher) has the keys
+    static BOOL _siteHostGuessed = NO;         // _siteHost is _lastSiteHost, not yet confirmed by a lookup
+    static BOOL _siteSwitchPending = NO;       // a language switch made meanwhile, saved once the lookup answers
     static dispatch_queue_t _siteQueue;
     static NSTimer* _siteTimer;
     static BOOL _siteCheckPending = NO;
@@ -220,6 +222,7 @@ extern "C" {
     }
 
     void OnSiteChanged(void);
+    void saveSmartSwitchKeyData(void);
 
     /// Asks the frontmost browser for its active tab's host, then reports a change on the main thread.
     void CheckBrowserSite() {
@@ -249,6 +252,14 @@ extern "C" {
                 if (![_frontMostApp isEqualToString:bundle]) return;
                 _lastSiteApp = bundle;
                 _lastSiteHost = host;
+                _siteHostGuessed = NO;
+                if (_siteSwitchPending) {   // the user chose a language for the tab they see: it's this one
+                    _siteSwitchPending = NO;
+                    _siteHost = host;
+                    setAppInputMethodStatus(SmartSwitchContextKey(), vLanguage);
+                    saveSmartSwitchKeyData();
+                    return;
+                }
                 BOOL changed = !((host == nil && _siteHost == nil) || [host isEqualToString:_siteHost]);
                 if (changed) { _siteHost = host; OnSiteChanged(); }
             });
@@ -573,6 +584,8 @@ extern "C" {
         // Back in the browser last looked up (a launcher closed, or ⌘Tab): its tab is almost always the same, so its
         // site applies to the first key; the lookup below corrects it if the tab changed.
         _siteHost = PerSiteEnabled() && [_frontMostApp isEqualToString:_lastSiteApp] ? _lastSiteHost : nil;
+        _siteHostGuessed = _siteHost != nil;
+        _siteSwitchPending = NO;
         ResetEnglishWord(true);
         _autoFixUndo.active = false;
         ApplySmartSwitch();
@@ -608,6 +621,9 @@ extern "C" {
             if (FocusedAppBundle() != nil) queryFrontMostApp();
             UpdateFrontExcluded();
             if (_frontExcluded) return;   // no language memory inside an excluded app (it would apply after un-excluding)
+            // The site is only a guess until the tab lookup answers: the tab may have changed while a launcher had
+            // the keys. Save the switch for the site the lookup finds.
+            if (_siteHostGuessed) { _siteSwitchPending = YES; return; }
             setAppInputMethodStatus(SmartSwitchContextKey(), vLanguage);
             saveSmartSwitchKeyData();
         }
