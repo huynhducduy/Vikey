@@ -5,6 +5,22 @@ Each entry records what was asked, what was decided, and its status. Newest firs
 
 Status values: **Shipped** (in a build Tony has), **Agreed** (decided, not built yet), **Rejected**.
 
+## 78. Per-app memory follows the app that has the keys, not the frontmost app (Mac)
+
+**Status:** Proposed (pull request #194, issue #193). Not in a build yet.
+
+**Problem.** Raycast's panel (⌘Space) takes the keys without activating Raycast: Finder, or whatever was in front, stays the frontmost app, and macOS posts no app activation when the panel opens or closes. Vikey followed the frontmost app, so the panel got the language of the app behind it, and a switch in the panel was saved for that app. Alfred and Spotlight open their panels the same way.
+
+**Decision.**
+- The app Vikey types in is the one Accessibility says has keyboard focus (`kAXFocusedApplicationAttribute`). When Accessibility gives no answer, it is the frontmost app, as before.
+- Each key down and modifier change checks it, before the key is typed or the hotkey switches. A change runs the same steps as an app activation: language memory, excluded apps, auto switch per app.
+- Cost: about 150 µs per key on an M-series Mac (median; p99 234 µs). A 50 ms messaging timeout keeps a hung app from stalling typing.
+- The first key right after ⌘Space: from 50 ms on, Accessibility reported Raycast for the first key (9 of 9 tries). Sooner than that, Raycast often doesn't have the keys yet: the key reaches the app behind it, and Accessibility reports that app or nothing. Either way the key is typed in that app's language.
+- Per-site memory follows the same app: Raycast over Chrome is Raycast, not Chrome's tab.
+- Spotlight's panel now gets its own remembered language, like Raycast.
+
+**Tests.** `Tools/macos/focused_app_language.mm` (run by `Tools/macos/check.sh`): Finder stays frontmost while only the focused app changes. Switching in Raycast leaves Finder's language alone, Raycast keeps its own, and when Accessibility can't tell, the last app stays.
+
 ## 77. Email, web and Twitter fields get the usual keyboard
 
 **Status:** Agreed (2026-12-17, Tony): iOS and Android, branch ios-plain-fields.
