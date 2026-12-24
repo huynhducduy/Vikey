@@ -182,6 +182,8 @@ extern "C" {
     // the browser's AppleScript dictionary, read off the main thread so a busy browser can
     // never stall the event tap.
     NSString* _siteHost = nil;                 // host of the active tab, nil if not a browser
+    static NSString* _lastSiteApp = nil;       // the browser the last tab lookup was for...
+    static NSString* _lastSiteHost = nil;      // ...and its host, kept while another app (a launcher) has the keys
     static dispatch_queue_t _siteQueue;
     static NSTimer* _siteTimer;
     static BOOL _siteCheckPending = NO;
@@ -245,6 +247,8 @@ extern "C" {
                 _siteCheckPending = NO;
                 // Still the same browser in front? Otherwise the result no longer applies.
                 if (![_frontMostApp isEqualToString:bundle]) return;
+                _lastSiteApp = bundle;
+                _lastSiteHost = host;
                 BOOL changed = !((host == nil && _siteHost == nil) || [host isEqualToString:_siteHost]);
                 if (changed) { _siteHost = host; OnSiteChanged(); }
             });
@@ -566,7 +570,9 @@ extern "C" {
 
     void OnActiveAppChanged() { //use for smart switch key; improved on Sep 28th, 2019
         queryFrontMostApp();
-        _siteHost = nil;          // the new app's tab is looked up below; until then use the app key
+        // Back in the browser last looked up (a launcher closed, or ⌘Tab): its tab is almost always the same, so its
+        // site applies to the first key; the lookup below corrects it if the tab changed.
+        _siteHost = PerSiteEnabled() && [_frontMostApp isEqualToString:_lastSiteApp] ? _lastSiteHost : nil;
         ResetEnglishWord(true);
         _autoFixUndo.active = false;
         ApplySmartSwitch();
@@ -597,7 +603,9 @@ extern "C" {
     void OnInputMethodChanged() {
         ResetEnglishWord(true);   // switched from the menu or the control panel: nothing to look back on
         if (vUseSmartSwitchKey) {
-            queryFrontMostApp();
+            // Accessibility can't tell where the keys go for a moment while a launcher opens or closes: keep the app
+            // the event tap last saw, not the frontmost app behind the launcher.
+            if (FocusedAppBundle() != nil) queryFrontMostApp();
             UpdateFrontExcluded();
             if (_frontExcluded) return;   // no language memory inside an excluded app (it would apply after un-excluding)
             setAppInputMethodStatus(SmartSwitchContextKey(), vLanguage);

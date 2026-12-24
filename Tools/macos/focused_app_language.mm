@@ -18,6 +18,7 @@ extern int vPerformLayoutCompat;
 
 static NSTextView* editor;
 static pid_t focusedPID;   // the app Accessibility says has keyboard focus; 0: Accessibility can't tell
+static id frontApp;        // NSWorkspace's frontmost app: changes only with an app activation
 
 @interface AppFixture : NSObject
 @property(nonatomic, copy) NSString* bundleIdentifier;
@@ -88,6 +89,11 @@ static bool checkTyping(const char* name, NSString* expected) {
     return passed;
 }
 
+/// The browser's tab address is read off the main thread and reported back on it.
+static void waitForSiteLookup() {
+    [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.3]];
+}
+
 int main() {
     @autoreleasepool {
         [NSApplication sharedApplication];
@@ -104,11 +110,15 @@ int main() {
         AppFixture* raycast = [AppFixture new];
         raycast.bundleIdentifier = @"com.raycast.macos";
         raycast.processIdentifier = 102;
-        NSDictionary<NSNumber*, AppFixture*>* apps = @{@101: finder, @102: raycast};
+        AppFixture* chrome = [AppFixture new];
+        chrome.bundleIdentifier = @"com.google.Chrome";
+        chrome.processIdentifier = 103;
+        NSDictionary<NSNumber*, AppFixture*>* apps = @{@101: finder, @102: raycast, @103: chrome};
 
-        // Finder stays the frontmost app the whole time, as it does while Raycast's panel is open.
+        // Finder stays the frontmost app while Raycast's panel is open: only an app activation changes it.
+        frontApp = finder;
         method_setImplementation(class_getInstanceMethod(NSWorkspace.class, @selector(frontmostApplication)),
-                                 imp_implementationWithBlock(^id(NSWorkspace* w) { return finder; }));
+                                 imp_implementationWithBlock(^id(NSWorkspace* w) { return frontApp; }));
         method_setImplementation(class_getClassMethod(NSRunningApplication.class, @selector(runningApplicationWithProcessIdentifier:)),
                                  imp_implementationWithBlock(^id(id cls, pid_t pid) { return apps[@(pid)]; }));
         method_setImplementation(class_getClassMethod(NSRunningApplication.class, @selector(runningApplicationsWithBundleIdentifier:)),
@@ -144,6 +154,33 @@ int main() {
         // Accessibility can't tell which app has the keys: the last known app stays.
         focusedPID = 0;
         passed &= checkTyping("Unknown focus keeps the last app", @"as");
+
+        // ⌥Z while Accessibility can't tell: the switch is Raycast's, not the frontmost Finder's.
+        typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);
+        focusedPID = finder.processIdentifier;
+        passed &= checkTyping("Finder after a switch with unknown focus", @"á");
+        focusedPID = raycast.processIdentifier;
+        passed &= checkTyping("Raycast keeps a switch made with unknown focus", @"á");
+        typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);   // Raycast back to English
+
+        // Per-site memory: Chrome comes to the front for real, on a site remembered in Vietnamese while Chrome
+        // itself is English. Then Raycast opens over it and closes again.
+        [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"SmartSwitchPerSite": @YES}];
+        method_setImplementation(class_getInstanceMethod(NSAppleScript.class, @selector(executeAndReturnError:)),
+                                 imp_implementationWithBlock(^id(NSAppleScript* s, NSDictionary** e) {
+            return [NSAppleEventDescriptor descriptorWithString:@"https://github.com/tonyminibot/Vikey"];
+        }));
+        frontApp = chrome;
+        focusedPID = chrome.processIdentifier;
+        [VikeyCore frontmostAppChanged];                   // Chrome, new: keeps Raycast's English; its tab is looked up
+        waitForSiteLookup();                               // github.com, new: keeps English
+        typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);    // Vietnamese for github.com
+        passed &= checkTyping("Chrome on a Vietnamese site", @"á");
+        focusedPID = raycast.processIdentifier;
+        passed &= checkTyping("Raycast over Chrome keeps its English", @"as");
+        // Esc: the first key back in Chrome comes before the tab lookup can answer.
+        focusedPID = chrome.processIdentifier;
+        passed &= checkTyping("Chrome's site language on the first key back", @"á");
         return passed ? 0 : 1;
     }
 }
