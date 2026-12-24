@@ -222,7 +222,7 @@ extern "C" {
     /// Asks the frontmost browser for its active tab's host, then reports a change on the main thread.
     void CheckBrowserSite() {
         if (!PerSiteEnabled() || _siteCheckPending) return;
-        NSString* bundle = [[NSWorkspace sharedWorkspace] frontmostApplication].bundleIdentifier;
+        NSString* bundle = _frontMostApp;   // not the frontmost app: a launcher panel over the browser has the keys
         NSString* script = bundle ? BrowserScripts()[bundle] : nil;
         if (script == nil) {
             if (_siteHost != nil) { _siteHost = nil; }
@@ -244,7 +244,7 @@ extern "C" {
             dispatch_async(dispatch_get_main_queue(), ^{
                 _siteCheckPending = NO;
                 // Still the same browser in front? Otherwise the result no longer applies.
-                if (![[[NSWorkspace sharedWorkspace] frontmostApplication].bundleIdentifier isEqualToString:bundle]) return;
+                if (![_frontMostApp isEqualToString:bundle]) return;
                 BOOL changed = !((host == nil && _siteHost == nil) || [host isEqualToString:_siteHost]);
                 if (changed) { _siteHost = host; OnSiteChanged(); }
             });
@@ -253,7 +253,7 @@ extern "C" {
 
     /// Polls once a second while a supported browser is in front (tab switches don't notify).
     void UpdateSiteWatcher() {
-        NSString* bundle = [[NSWorkspace sharedWorkspace] frontmostApplication].bundleIdentifier;
+        NSString* bundle = _frontMostApp;
         BOOL browser = PerSiteEnabled() && bundle != nil && BrowserScripts()[bundle] != nil;
         if (!browser) {
             [_siteTimer invalidate]; _siteTimer = nil; _siteHost = nil;
@@ -472,8 +472,39 @@ extern "C" {
         vKeyHandleEvent(vKeyEvent::Mouse, vKeyEventState::MouseDown, 0);
     }
     
+    /// The app that has keyboard focus, from Accessibility; nil if it can't tell. Usually the frontmost app, but a
+    /// launcher panel that opens without activating its app (Raycast, Alfred, Spotlight) takes the keys while the app
+    /// behind it stays frontmost, and NSWorkspace posts no activation notification for it.
+    static NSRunningApplication* FocusedApplication() {
+        static AXUIElementRef systemWide = NULL;
+        if (systemWide == NULL) {
+            systemWide = AXUIElementCreateSystemWide();
+            AXUIElementSetMessagingTimeout(systemWide, 0.05);   // asked from the event tap: never wait on a hung app
+        }
+        CFTypeRef app = NULL;
+        if (AXUIElementCopyAttributeValue(systemWide, kAXFocusedApplicationAttribute, &app) != kAXErrorSuccess || app == NULL) return nil;
+        pid_t pid = 0;
+        AXError err = AXUIElementGetPid((AXUIElementRef)app, &pid);
+        CFRelease(app);
+        if (err != kAXErrorSuccess || pid <= 0) return nil;
+        return [NSRunningApplication runningApplicationWithProcessIdentifier:pid];
+    }
+
+    /// The app being typed in: the focused app, or the frontmost one when Accessibility doesn't say.
+    static NSRunningApplication* TypingApplication() {
+        return FocusedApplication() ?: [[NSWorkspace sharedWorkspace] frontmostApplication];
+    }
+
+    /// Runs the app change (language memory, exclusion, per-app auto switch) when keys now go to another app than
+    /// the one Vikey last saw. Only trusts Accessibility: when it can't tell, nothing changes.
+    static void CheckFocusedAppChanged() {
+        NSString* bundleId = FocusedApplication().bundleIdentifier;
+        if (bundleId == nil || [bundleId isEqualToString:VIKEY_BUNDLE] || [bundleId isEqualToString:_frontMostApp]) return;
+        [VikeyCore frontmostAppChanged];
+    }
+
     void queryFrontMostApp() {
-        NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        NSRunningApplication* front = TypingApplication();
         NSString* bundleId = front.bundleIdentifier;
         if (bundleId != nil && [bundleId isEqualToString:VIKEY_BUNDLE]) return; // our own windows: keep the app being typed in
         _frontMostApp = bundleId ?: (front.localizedName ?: @"UnknownApp");
@@ -952,7 +983,7 @@ extern "C" {
 
     void TLAppChanged() {
         TLEndWord(@"app");
-        NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        NSRunningApplication* front = TypingApplication();
         NSString* b = front.bundleIdentifier ?: front.localizedName;
         if (b) _tlApp = b;
     }
@@ -1232,6 +1263,10 @@ extern "C" {
         if (type == kCGEventKeyDown || type == kCGEventKeyUp || type == kCGEventFlagsChanged) HandlePendingClicks();
         _proxy = proxy;
         ForgetPerKeyState();
+
+        // A launcher panel (Raycast, Alfred...) opened or closed without changing the frontmost app: no
+        // notification told us, so look before this key is typed or switches the language.
+        if (type == kCGEventKeyDown || type == kCGEventFlagsChanged) CheckFocusedAppChanged();
 
         _flag = CGEventGetFlags(event);
         _keycode = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
