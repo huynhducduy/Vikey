@@ -45,6 +45,29 @@ AXError AXUIElementCopyAttributeValue(AXUIElementRef, CFStringRef attribute, CFT
     return kAXErrorSuccess;
 }
 
+// The notification Vikey asks a launcher for: the test calls it to say the panel closed.
+static AXObserverCallback launcherCallback = NULL;
+static pid_t launcherWatched = 0;   // the app the last observer was made for
+
+AXError AXObserverCreate(pid_t pid, AXObserverCallback callback, AXObserverRef* observer) {
+    launcherCallback = callback;
+    launcherWatched = pid;
+    *observer = (AXObserverRef)CFBridgingRetain([NSObject new]);
+    return kAXErrorSuccess;
+}
+
+AXUIElementRef AXUIElementCreateApplication(pid_t pid) { return (AXUIElementRef)CFBridgingRetain(@(pid)); }
+AXError AXObserverAddNotification(AXObserverRef, AXUIElementRef, CFStringRef, void*) { return kAXErrorSuccess; }
+
+CFRunLoopSourceRef AXObserverGetRunLoopSource(AXObserverRef) {
+    static CFRunLoopSourceRef source = NULL;
+    if (source == NULL) {
+        CFRunLoopSourceContext context = {};
+        source = CFRunLoopSourceCreate(NULL, 0, &context);
+    }
+    return source;
+}
+
 AXError AXUIElementGetPid(AXUIElementRef element, pid_t* pid) {
     *pid = [(__bridge NSNumber*)element intValue];
     return kAXErrorSuccess;
@@ -153,7 +176,10 @@ int main() {
         method_setImplementation(class_getClassMethod(NSRunningApplication.class, @selector(runningApplicationWithProcessIdentifier:)),
                                  imp_implementationWithBlock(^id(id cls, pid_t pid) { return apps[@(pid)]; }));
         method_setImplementation(class_getClassMethod(NSRunningApplication.class, @selector(runningApplicationsWithBundleIdentifier:)),
-                                 imp_implementationWithBlock(^NSArray*(id cls, NSString* b) { return @[]; }));
+                                 imp_implementationWithBlock(^NSArray*(id cls, NSString* b) {
+            for (AppFixture* a in apps.allValues) if ([a.bundleIdentifier isEqualToString:b]) return @[a];
+            return @[];
+        }));
 
         focusedPID = finder.processIdentifier;
         [VikeyCore start];   // loads settings and the (empty) language memory; no tap in this test
@@ -179,6 +205,17 @@ int main() {
         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
         printf("%s The menu bar hears about Raycast: expected 1 notification, got %d\n", focusNotices == 1 ? "PASS" : "FAIL", focusNotices);
         passed &= focusNotices == 1;
+
+        // Esc closes the panel: no key reaches Finder yet, but Raycast's window is destroyed and its notification
+        // arrives. Finder's Vietnamese is back before anything is typed.
+        bool watched = launcherWatched == raycast.processIdentifier && launcherCallback != NULL;
+        printf("%s Raycast is watched while its panel has the keys: watched pid %d\n", watched ? "PASS" : "FAIL", launcherWatched);
+        passed &= watched;
+        focusedPID = finder.processIdentifier;
+        if (launcherCallback) launcherCallback(NULL, NULL, kAXUIElementDestroyedNotification, NULL);
+        bool back = [VikeyCore language] == 1;
+        printf("%s Finder's language is back when the panel closes, before a key: language %d\n", back ? "PASS" : "FAIL", [VikeyCore language]);
+        passed &= back;
 
         // Esc: back in Finder, again without a notification. Finder's Vietnamese comes back.
         focusedPID = finder.processIdentifier;

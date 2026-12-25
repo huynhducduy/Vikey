@@ -511,6 +511,59 @@ extern "C" {
         return [NSRunningApplication runningApplicationWithProcessIdentifier:pid].bundleIdentifier;
     }
 
+    // ---- Launcher panels ------------------------------------------------------------------
+    // While the keys go to an app that isn't the frontmost one (Raycast's panel over Finder), Vikey listens to that
+    // app's Accessibility notifications. Closing the panel destroys its window (measured: about 20 ms after Esc, with
+    // the focus already back), so the language follows at once instead of on the next key. Nothing is watched
+    // while the keys are in the frontmost app.
+    static AXObserverRef _launcherObserver = NULL;
+    static pid_t _launcherPID = 0;
+
+    static void CheckFocusedApp(void);
+
+    static void LauncherChanged(AXObserverRef, AXUIElementRef, CFStringRef, void*) { CheckFocusedApp(); }
+
+    static void StopWatchingLauncher() {
+        if (_launcherObserver == NULL) return;
+        CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(_launcherObserver), kCFRunLoopCommonModes);
+        CFRelease(_launcherObserver);
+        _launcherObserver = NULL;
+        _launcherPID = 0;
+    }
+
+    /// Called after every app change: watch the app that has the keys if it isn't the frontmost app.
+    static void UpdateLauncherWatch() {
+        NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
+        NSRunningApplication* keys = [_frontMostApp isEqualToString:front.bundleIdentifier] ? nil
+            : [NSRunningApplication runningApplicationsWithBundleIdentifier:_frontMostApp].firstObject;
+        pid_t pid = keys.processIdentifier;
+        if (pid == _launcherPID) return;
+        StopWatchingLauncher();
+        if (pid <= 0) return;
+        AXObserverRef observer = NULL;
+        if (AXObserverCreate(pid, LauncherChanged, &observer) != kAXErrorSuccess) return;
+        AXUIElementRef app = AXUIElementCreateApplication(pid);
+        for (CFStringRef n : {kAXUIElementDestroyedNotification, kAXFocusedWindowChangedNotification,
+                              kAXApplicationHiddenNotification, kAXApplicationDeactivatedNotification})
+            AXObserverAddNotification(observer, app, n, NULL);
+        CFRelease(app);
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), kCFRunLoopCommonModes);
+        _launcherObserver = observer;
+        _launcherPID = pid;
+    }
+
+    /// Keys now go to another app than the one Vikey last saw, with no app activation (a launcher panel opened or
+    /// closed): run the app change. From the event tap, before the key; from a launcher notification, at once.
+    static void CheckFocusedApp() {
+        NSString* focused = FocusedAppBundle();
+        if (!focused || [focused isEqualToString:VIKEY_BUNDLE] || [focused isEqualToString:_frontMostApp]) return;
+        [VikeyCore frontmostAppChanged];
+        // The menu bar's per-app row names the app in front; after the key, so the key isn't held up.
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [[NSNotificationCenter defaultCenter] postNotificationName:VikeyFocusedAppDidChangeNotification object:nil];
+        });
+    }
+
     void queryFrontMostApp() {
         NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
         NSString* bundleId = FocusedAppBundle() ?: front.bundleIdentifier;
@@ -1294,16 +1347,7 @@ extern "C" {
 
         // A launcher panel (Raycast, Alfred) opened or closed without an app activation: catch it before this key
         // is typed or switches the language.
-        if (type == kCGEventKeyDown || type == kCGEventFlagsChanged) {
-            NSString* focused = FocusedAppBundle();
-            if (focused && ![focused isEqualToString:VIKEY_BUNDLE] && ![focused isEqualToString:_frontMostApp]) {
-                [VikeyCore frontmostAppChanged];
-                // The menu bar's per-app row names the app in front; after the key, so the key isn't held up.
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    [[NSNotificationCenter defaultCenter] postNotificationName:VikeyFocusedAppDidChangeNotification object:nil];
-                });
-            }
-        }
+        if (type == kCGEventKeyDown || type == kCGEventFlagsChanged) CheckFocusedApp();
 
         _flag = CGEventGetFlags(event);
         _keycode = (CGKeyCode)CGEventGetIntegerValueField(event, kCGKeyboardEventKeycode);
@@ -1617,6 +1661,7 @@ static void StopTap(CFMachPortRef* tap, CFRunLoopSourceRef* source) {
     RequestNewSession();
     OnAppForExclusion();
     if (vUseSmartSwitchKey && !_frontExcluded) OnActiveAppChanged();   // no language memory inside an excluded app
+    UpdateLauncherWatch();
 }
 
 + (BOOL)autoSwitchEnabledForFrontApp { return VKAutoSwitchForFrontApp() != 0; }
