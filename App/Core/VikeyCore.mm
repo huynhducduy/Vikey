@@ -229,11 +229,12 @@ extern "C" {
 
     void OnSiteChanged(void);
     void saveSmartSwitchKeyData(void);
+    int VKFrontAppExcluded(void);
     void ApplySmartSwitch(void);
 
     /// Asks the frontmost browser for its active tab's host, then reports a change on the main thread.
     void CheckBrowserSite() {
-        if (!PerSiteEnabled() || _siteCheckPending) return;
+        if (!PerSiteEnabled() || _siteCheckPending || VKFrontAppExcluded()) return;   // no site memory in an excluded app
         NSString* bundle = _frontMostApp;   // not the frontmost app: a launcher panel over the browser has the keys
         NSString* script = bundle ? BrowserScripts()[bundle] : nil;
         if (script == nil) {
@@ -534,7 +535,9 @@ extern "C" {
     /// Called after every app change: watch the app that has the keys if it isn't the frontmost app.
     static void UpdateLauncherWatch() {
         NSRunningApplication* front = [[NSWorkspace sharedWorkspace] frontmostApplication];
-        NSRunningApplication* keys = [_frontMostApp isEqualToString:front.bundleIdentifier] ? nil
+        // A Vikey window in front keeps the app typed in before it as _frontMostApp: that's not a launcher.
+        NSRunningApplication* keys = [_frontMostApp isEqualToString:front.bundleIdentifier] ||
+                                     [front.bundleIdentifier isEqualToString:VIKEY_BUNDLE] ? nil
             : [NSRunningApplication runningApplicationsWithBundleIdentifier:_frontMostApp].firstObject;
         pid_t pid = keys.processIdentifier;
         if (pid == _launcherPID) return;

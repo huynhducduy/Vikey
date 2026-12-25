@@ -166,8 +166,11 @@ int main() {
         AppFixture* remote = [AppFixture new];   // an excluded app (remote desktop): Vikey stays out of it
         remote.bundleIdentifier = @"com.example.remote";
         remote.processIdentifier = 104;
-        NSDictionary<NSNumber*, AppFixture*>* apps = @{@101: finder, @102: raycast, @103: chrome, @104: remote};
-        [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"ExcludedApps": @[remote.bundleIdentifier]}];
+        AppFixture* safari = [AppFixture new];   // a browser on the excluded list
+        safari.bundleIdentifier = @"com.apple.Safari";
+        safari.processIdentifier = 105;
+        NSDictionary<NSNumber*, AppFixture*>* apps = @{@101: finder, @102: raycast, @103: chrome, @104: remote, @105: safari};
+        [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"ExcludedApps": @[remote.bundleIdentifier, safari.bundleIdentifier]}];
 
         // Finder stays the frontmost app while Raycast's panel is open: only an app activation changes it.
         frontApp = finder;
@@ -349,6 +352,22 @@ int main() {
         [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
         bool kept = [VikeyCore language] == 1 && ![_siteHost isEqualToString:@"other.example"];
         printf("%s A lookup for Chrome doesn't change the excluded app: language %d, site '%s'\n", kept ? "PASS" : "FAIL",
+               [VikeyCore language], _siteHost.UTF8String ?: "(none)");
+        passed &= kept;
+
+        // The same, with an excluded browser in front: the retry after the old answer must not look up its tab.
+        setAppInputMethodStatus("com.apple.Safari|other.example", 0);
+        lookupDelay = 0.4;
+        frontApp = chrome;
+        focusedPID = chrome.processIdentifier;
+        [VikeyCore frontmostAppChanged];                   // Chrome (Vietnamese): a slow lookup starts
+        frontApp = safari;
+        focusedPID = safari.processIdentifier;
+        [VikeyCore frontmostAppChanged];                   // the excluded browser comes to the front
+        lookupDelay = 0;
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+        kept = [VikeyCore language] == 1 && ![_siteHost isEqualToString:@"other.example"];
+        printf("%s An excluded browser gets no site language: language %d, site '%s'\n", kept ? "PASS" : "FAIL",
                [VikeyCore language], _siteHost.UTF8String ?: "(none)");
         passed &= kept;
         return passed ? 0 : 1;
