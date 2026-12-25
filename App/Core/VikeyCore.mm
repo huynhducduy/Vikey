@@ -187,8 +187,11 @@ extern "C" {
     static NSString* _lastSiteHost = nil;      // ...and its host, kept while another app (a launcher) has the keys
     static unsigned _siteVisit = 0;            // bumped on every app change: a tab lookup only answers for its own visit
     static BOOL _siteHostGuessed = NO;         // _siteHost is _lastSiteHost, not yet confirmed by this visit's lookup
-    // A language switch made while the host was a guess: saved for the host this visit's lookup finds.
-    static struct { BOOL on; unsigned visit; int language; } _siteSwitch = {NO, 0, 0};
+    // A language switch made while the host was a guess: held for that browser, then saved for the host the first
+    // lookup started in that visit or later finds (a lookup from before it read an older tab).
+    static NSString* _heldSwitchApp = nil;     // nil: nothing held
+    static unsigned _heldSwitchVisit = 0;
+    static int _heldSwitchLanguage = 0;
     static dispatch_queue_t _siteQueue;
     static NSTimer* _siteTimer;
     static BOOL _siteCheckPending = NO;
@@ -253,20 +256,16 @@ extern "C" {
             }
             dispatch_async(dispatch_get_main_queue(), ^{
                 _siteCheckPending = NO;
-                // A switch made during this visit, while the host was a guess, is for the tab this lookup found,
-                // even if the keys have left the browser since.
-                bool saved = _siteSwitch.on && _siteSwitch.visit == visit;
-                if (saved) {
-                    _siteSwitch.on = NO;
+                // A held switch is for the tab this lookup found, even if the keys have left the browser since.
+                if ([_heldSwitchApp isEqualToString:bundle] && visit >= _heldSwitchVisit) {
+                    _heldSwitchApp = nil;
                     if ([_lastSiteApp isEqualToString:bundle]) _lastSiteHost = host;
-                    setAppInputMethodStatus(SiteContextKey(bundle, host), _siteSwitch.language);
+                    setAppInputMethodStatus(SiteContextKey(bundle, host), _heldSwitchLanguage);
                     saveSmartSwitchKeyData();
                 }
-                // Another app, or another visit to this browser, since the lookup started: the answer is old. Back in
-                // this browser already, on the guess the switch was saved past: use the saved choice, and look again.
-                if (visit != _siteVisit) {
-                    if (saved && _siteHostGuessed && [bundle isEqualToString:_frontMostApp]) { _siteHost = host; ApplySmartSwitch(); }
-                    CheckBrowserSite();
+                // Another app, or another visit to this browser, since the lookup started: the answer is old.
+                if (visit != _siteVisit || ![bundle isEqualToString:_frontMostApp]) {
+                    CheckBrowserSite();   // this visit's own lookup, if the old one held it up
                     return;
                 }
                 _lastSiteApp = bundle;
@@ -597,10 +596,15 @@ extern "C" {
         // site applies to the first key; the lookup below corrects it if the tab changed.
         _siteHost = PerSiteEnabled() && [_frontMostApp isEqualToString:_lastSiteApp] ? _lastSiteHost : nil;
         _siteHostGuessed = _siteHost != nil;
-        _siteVisit++;
         ResetEnglishWord(true);
         _autoFixUndo.active = false;
         ApplySmartSwitch();
+        // A switch still held for this browser is the user's latest choice here: it beats the remembered site.
+        if ([_heldSwitchApp isEqualToString:_frontMostApp] && vLanguage != _heldSwitchLanguage) {
+            vLanguage = _heldSwitchLanguage;
+            VKLanguageChanged(NO);
+            startNewSession();
+        }
         UpdateSiteWatcher();
     }
 
@@ -629,13 +633,19 @@ extern "C" {
         ResetEnglishWord(true);   // switched from the menu or the control panel: nothing to look back on
         if (vUseSmartSwitchKey) {
             // Accessibility can't tell where the keys go for a moment while a launcher opens or closes: keep the app
-            // the event tap last saw, not the frontmost app behind the launcher.
-            if (FocusedAppBundle() != nil) queryFrontMostApp();
+            // the event tap last saw, not the frontmost app behind the launcher. One read, so it can't change its mind.
+            NSString* focused = FocusedAppBundle();
+            if (focused && ![focused isEqualToString:VIKEY_BUNDLE]) _frontMostApp = focused;
             UpdateFrontExcluded();
             if (_frontExcluded) return;   // no language memory inside an excluded app (it would apply after un-excluding)
             // The site is only a guess until the tab lookup answers: the tab may have changed while a launcher had
             // the keys. Save the switch for the site the lookup finds.
-            if (_siteHostGuessed) { _siteSwitch = {YES, _siteVisit, vLanguage}; return; }
+            if (_siteHostGuessed) {
+                _heldSwitchApp = _frontMostApp;
+                _heldSwitchVisit = _siteVisit;
+                _heldSwitchLanguage = vLanguage;
+                return;
+            }
             setAppInputMethodStatus(SmartSwitchContextKey(), vLanguage);
             saveSmartSwitchKeyData();
         }
@@ -1600,6 +1610,7 @@ static void StopTap(CFMachPortRef* tap, CFRunLoopSourceRef* source) {
 }
 
 + (void)frontmostAppChanged {
+    _siteVisit++;   // excluded apps too: a tab lookup started before this belongs to the app before
     TLAppChanged();
     OnFocusChanged();
     if (!_inited) return;

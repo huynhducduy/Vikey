@@ -19,6 +19,7 @@ extern int vPerformLayoutCompat;
 
 static NSTextView* editor;
 static pid_t focusedPID;   // the app Accessibility says has keyboard focus; 0: Accessibility can't tell
+static int axReads = 0, axNilOnRead = 0;   // make one read fail: Accessibility answering, then not
 static id frontApp;        // NSWorkspace's frontmost app: changes only with an app activation
 
 @interface AppFixture : NSObject
@@ -39,6 +40,7 @@ AXError AXUIElementSetMessagingTimeout(AXUIElementRef, float) { return kAXErrorS
 
 AXError AXUIElementCopyAttributeValue(AXUIElementRef, CFStringRef attribute, CFTypeRef* value) {
     if (!CFEqual(attribute, kAXFocusedApplicationAttribute) || focusedPID == 0) return kAXErrorNoValue;
+    if (++axReads == axNilOnRead) return kAXErrorNoValue;
     *value = CFBridgingRetain(@(focusedPID));
     return kAXErrorSuccess;
 }
@@ -138,7 +140,11 @@ int main() {
         AppFixture* chrome = [AppFixture new];
         chrome.bundleIdentifier = @"com.google.Chrome";
         chrome.processIdentifier = 103;
-        NSDictionary<NSNumber*, AppFixture*>* apps = @{@101: finder, @102: raycast, @103: chrome};
+        AppFixture* remote = [AppFixture new];   // an excluded app (remote desktop): Vikey stays out of it
+        remote.bundleIdentifier = @"com.example.remote";
+        remote.processIdentifier = 104;
+        NSDictionary<NSNumber*, AppFixture*>* apps = @{@101: finder, @102: raycast, @103: chrome, @104: remote};
+        [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"ExcludedApps": @[remote.bundleIdentifier]}];
 
         // Finder stays the frontmost app while Raycast's panel is open: only an app activation changes it.
         frontApp = finder;
@@ -192,6 +198,15 @@ int main() {
         passed &= checkTyping("Finder after a switch with unknown focus", @"á");
         focusedPID = raycast.processIdentifier;
         passed &= checkTyping("Raycast keeps a switch made with unknown focus", @"á");
+        typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);   // Raycast back to English
+
+        // ⌥Z in Raycast, where the tap's Accessibility read names Raycast but a later one would fail: still Raycast's.
+        axReads = 0;
+        axNilOnRead = 3;
+        typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);   // Vietnamese
+        axNilOnRead = 0;
+        passed &= checkSaved("A switch is for the app the tap saw, even if Accessibility then fails", "com.raycast.macos", 1);
+        passed &= checkSaved("Finder keeps Vietnamese after it", "com.apple.finder", 1);
         typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);   // Raycast back to English
 
         // Per-site memory: Chrome comes to the front for real, on a site remembered in Vietnamese while Chrome
@@ -261,6 +276,44 @@ int main() {
         passed &= waitForSaved("A switch before leaving is kept for vikey.app", "com.google.Chrome|vikey.app", 0);
         focusedPID = chrome.processIdentifier;
         passed &= checkTyping("Chrome has it on the way back", @"as");
+
+        // A slow lookup from an earlier visit holds up this visit's own lookup. ⌥Z on a guessed host, then away
+        // before any lookup of this visit starts: the switch stays held for Chrome, the first key back uses it,
+        // and the next lookup saves it.
+        lookupDelay = 0.4;
+        focusedPID = raycast.processIdentifier;
+        typeKey(KEY_A, @"a");
+        focusedPID = chrome.processIdentifier;
+        typeKey(KEY_A, @"a");                              // back in Chrome: a slow lookup starts
+        focusedPID = raycast.processIdentifier;
+        typeKey(KEY_A, @"a");
+        focusedPID = chrome.processIdentifier;
+        typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);    // back in Chrome (no lookup: the slow one is out), Vietnamese
+        focusedPID = raycast.processIdentifier;
+        typeKey(KEY_A, @"a");
+        lookupDelay = 0;
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];   // the slow lookup answers
+        focusedPID = chrome.processIdentifier;
+        passed &= checkTyping("A held switch is used on the first key back", @"á");
+        passed &= waitForSaved("The next lookup saves the held switch", "com.google.Chrome|vikey.app", 1);
+
+        // A slow lookup answers after the keys moved to an excluded app: it must not set that app's site.
+        setAppInputMethodStatus("com.example.remote|other.example", 0);
+        lookupDelay = 0.4;
+        tabURL = @"https://other.example/";
+        focusedPID = raycast.processIdentifier;
+        typeKey(KEY_A, @"a");
+        focusedPID = chrome.processIdentifier;
+        typeKey(KEY_A, @"a");                              // back in Chrome (Vietnamese): a slow lookup starts
+        frontApp = remote;
+        focusedPID = remote.processIdentifier;
+        [VikeyCore frontmostAppChanged];                   // the excluded app comes to the front
+        lookupDelay = 0;
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.6]];
+        bool kept = [VikeyCore language] == 1 && ![_siteHost isEqualToString:@"other.example"];
+        printf("%s A lookup for Chrome doesn't change the excluded app: language %d, site '%s'\n", kept ? "PASS" : "FAIL",
+               [VikeyCore language], _siteHost.UTF8String ?: "(none)");
+        passed &= kept;
         return passed ? 0 : 1;
     }
 }
