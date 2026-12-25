@@ -101,6 +101,15 @@ static bool waitForSite(const char* name, NSString* host) {
     return passed;
 }
 
+/// Waits (at most 2 s) for a language to be saved for a memory key: the tab lookup answers on the main thread.
+static bool checkSaved(const char* name, const char* key, int expected);
+static bool waitForSaved(const char* name, const char* key, int expected) {
+    NSDate* deadline = [NSDate dateWithTimeIntervalSinceNow:2];
+    while ((getAppInputMethodStatus(key, -1) & 1) != expected && [deadline timeIntervalSinceNow] > 0)
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.02]];
+    return checkSaved(name, key, expected);
+}
+
 /// The language saved for a memory key (bundle id, or "bundle|host"): 1 Vietnamese, 0 English, -1 none.
 static bool checkSaved(const char* name, const char* key, int expected) {
     int saved = getAppInputMethodStatus(key, -1);
@@ -189,9 +198,12 @@ int main() {
         // itself is English. Then Raycast opens over it and closes again.
         [[NSUserDefaults standardUserDefaults] registerDefaults:@{@"SmartSwitchPerSite": @YES}];
         __block NSString* tabURL = @"https://github.com/tonyminibot/Vikey";
+        __block double lookupDelay = 0;   // a busy browser answers late: the tab is read when the lookup starts
         method_setImplementation(class_getInstanceMethod(NSAppleScript.class, @selector(executeAndReturnError:)),
                                  imp_implementationWithBlock(^id(NSAppleScript* s, NSDictionary** e) {
-            return [NSAppleEventDescriptor descriptorWithString:tabURL];
+            NSString* url = tabURL;
+            if (lookupDelay > 0) [NSThread sleepForTimeInterval:lookupDelay];
+            return [NSAppleEventDescriptor descriptorWithString:url];
         }));
         frontApp = chrome;
         focusedPID = chrome.processIdentifier;
@@ -219,6 +231,36 @@ int main() {
         passed &= checkSaved("github.com keeps Vietnamese", "com.google.Chrome|github.com", 1);
         passed &= checkSaved("Chrome itself still English", "com.google.Chrome", 0);
         passed &= checkTyping("The new site in English", @"as");
+
+        // A slow lookup outlives a trip to Raycast: it read example.com, but the tab is vikey.app by the time the
+        // keys are back and ⌥Z picks Vietnamese. The old answer must not take that switch.
+        lookupDelay = 0.4;
+        focusedPID = raycast.processIdentifier;
+        passed &= checkTyping("Raycast, a slow lookup", @"as");
+        focusedPID = chrome.processIdentifier;
+        typeKey(KEY_A, @"a");                              // back in Chrome: the slow lookup reads example.com
+        [[NSRunLoop mainRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:0.05]];
+        tabURL = @"https://vikey.app/";
+        lookupDelay = 0;
+        focusedPID = raycast.processIdentifier;
+        typeKey(KEY_A, @"a");
+        focusedPID = chrome.processIdentifier;
+        typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);    // back in Chrome (guess: example.com), then Vietnamese
+        passed &= waitForSite("This visit's lookup finds vikey.app", @"vikey.app");
+        passed &= checkSaved("The switch is for vikey.app", "com.google.Chrome|vikey.app", 1);
+        passed &= checkSaved("An old lookup doesn't take it: example.com keeps English", "com.google.Chrome|example.com", 0);
+
+        // ⌥Z right after coming back, then straight to Raycast before the lookup answers: the choice is kept for
+        // the tab, and Chrome has it on the way back.
+        focusedPID = raycast.processIdentifier;
+        passed &= checkTyping("Raycast, before a switch", @"as");
+        focusedPID = chrome.processIdentifier;
+        typeKey(KEY_Z, nil, kCGEventFlagMaskAlternate);    // back in Chrome (guess: vikey.app), then English
+        focusedPID = raycast.processIdentifier;
+        typeKey(KEY_A, @"a");                              // Raycast again, before the lookup answers
+        passed &= waitForSaved("A switch before leaving is kept for vikey.app", "com.google.Chrome|vikey.app", 0);
+        focusedPID = chrome.processIdentifier;
+        passed &= checkTyping("Chrome has it on the way back", @"as");
         return passed ? 0 : 1;
     }
 }
